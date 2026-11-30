@@ -95,7 +95,7 @@ describe("buildDescription", () => {
 			configDir,
 			descriptionFile: path.join(configDir, "description.txt"),
 		});
-		expect(description).toBe("Header\n\nBody line 1\nBody line 2\n\nFooter");
+		expect(description).toBe("Header\nBody line 1\nBody line 2\nFooter");
 	});
 
 	it("skips missing parts and parts that are turned off", async () => {

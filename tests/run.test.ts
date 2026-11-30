@@ -77,7 +77,7 @@ describe("runOnce", () => {
 		});
 		const [job] = platform.calls;
 		expect(job?.title).toBe("Custom Title");
-		expect(job?.description).toBe("HEADER\n\nBody\n\nFOOTER");
+		expect(job?.description).toBe("HEADER\nBody\nFOOTER");
 		expect(job?.tags).toEqual(["a", "b"]);
 		expect(job?.thumbnail).toMatch(/thumbnail\.jpg$/);
 		expect(job?.captions.map((c) => c.language)).toEqual(["en"]);

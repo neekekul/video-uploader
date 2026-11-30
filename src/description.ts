@@ -13,7 +13,7 @@ export interface DescriptionInput {
 
 /**
  * Joins the configured header, the archive's description.txt and the configured
- * footer, separated by blank lines. Missing or empty parts are skipped.
+ * footer, each on a new line. Missing or empty parts are skipped.
  */
 export async function buildDescription(
 	input: DescriptionInput,
@@ -37,7 +37,7 @@ export async function buildDescription(
 				.trim(),
 		)
 		.filter((part): part is string => Boolean(part))
-		.join("\n\n");
+		.join("\n");
 }
 
 async function readOptional(file: string): Promise<string | undefined> {
