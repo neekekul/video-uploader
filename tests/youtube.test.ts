@@ -239,6 +239,24 @@ describe("youtube platform upload", () => {
 		]);
 	});
 
+	it("logs upload progress reported by the API", async () => {
+		const api = fakeApi({
+			insertVideo: async (_params, _file, onProgress) => {
+				onProgress?.(50, 100);
+				onProgress?.(100, 100);
+				return { id: "abc123" };
+			},
+		});
+		const lines: string[] = [];
+		const logger = { ...silentLogger, info: (m: string) => lines.push(m) };
+		await createYoutubePlatform(async () => api).upload(job(), logger);
+
+		expect(lines.filter((l) => l.includes("Upload progress"))).toEqual([
+			expect.stringContaining("(50%)"),
+			expect.stringContaining("(100%)"),
+		]);
+	});
+
 	it("turns failures after the video exists into warnings instead of errors", async () => {
 		const api = fakeApi({
 			setThumbnail: async () => {

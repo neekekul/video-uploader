@@ -1,5 +1,5 @@
-import { createWriteStream } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { ReadEntry, x as tarExtract } from "tar";
@@ -29,18 +29,28 @@ export function safeJoin(root: string, entryName: string): string {
 	return target;
 }
 
+/**
+ * Gets how many bytes of the archive file have been extracted so far, and the
+ * archive's size. Called often; the caller decides what to log.
+ */
+export type ExtractProgress = (bytesDone: number, totalBytes: number) => void;
+
 export async function extractArchive(
 	file: string,
 	format: ArchiveFormat,
 	dest: string,
+	onProgress?: ExtractProgress,
 ): Promise<void> {
 	await mkdir(dest, { recursive: true });
 	try {
+		const totalBytes = (await stat(file)).size;
+		const report = (bytesDone: number) => onProgress?.(bytesDone, totalBytes);
 		if (format === "zip") {
-			await extractZip(file, dest);
+			await extractZip(file, dest, report);
 		} else {
-			await extractTarGz(file, dest);
+			await extractTarGz(file, dest, report);
 		}
+		report(totalBytes);
 	} catch (error) {
 		// Unsafe entries are permanent failures.
 		if (error instanceof ValidationError) throw error;
@@ -55,19 +65,30 @@ export async function extractArchive(
 	}
 }
 
-async function extractZip(file: string, dest: string): Promise<void> {
+async function extractZip(
+	file: string,
+	dest: string,
+	report: (bytesDone: number) => void,
+): Promise<void> {
 	// autoClose is off so the file handle is always released in `finally`, even
 	// when we abort mid-way. An open handle would block moving the archive on Windows.
 	const zip = await yauzl.openPromise(file, {
 		lazyEntries: true,
 		autoClose: false,
 	});
+	// Progress is measured in compressed bytes, so it adds up to the archive's size.
+	let finishedBytes = 0;
 	try {
 		await new Promise<void>((resolve, reject) => {
 			zip.on("error", reject);
 			zip.on("end", () => resolve());
 			zip.on("entry", (entry: yauzl.Entry) => {
-				writeZipEntry(zip, entry, dest).then(() => zip.readEntry(), reject);
+				writeZipEntry(zip, entry, dest, (fraction) =>
+					report(finishedBytes + fraction * entry.compressedSize),
+				).then(() => {
+					finishedBytes += entry.compressedSize;
+					zip.readEntry();
+				}, reject);
 			});
 			zip.readEntry();
 		});
@@ -80,6 +101,7 @@ async function writeZipEntry(
 	zip: yauzl.ZipFile,
 	entry: yauzl.Entry,
 	dest: string,
+	onFraction: (fraction: number) => void,
 ): Promise<void> {
 	const target = safeJoin(dest, entry.fileName);
 	if (entry.fileName.endsWith("/")) {
@@ -88,6 +110,13 @@ async function writeZipEntry(
 	}
 	await mkdir(path.dirname(target), { recursive: true });
 	const stream = await zip.openReadStreamPromise(entry);
+	let written = 0;
+	stream.on("data", (chunk: Buffer) => {
+		written += chunk.length;
+		if (entry.uncompressedSize > 0) {
+			onFraction(Math.min(written / entry.uncompressedSize, 1));
+		}
+	});
 	await pipeline(stream, createWriteStream(target));
 }
 
@@ -98,12 +127,15 @@ const ALLOWED_TAR_TYPES = new Set([
 	"Directory",
 ]);
 
-async function extractTarGz(file: string, dest: string): Promise<void> {
+async function extractTarGz(
+	file: string,
+	dest: string,
+	report: (bytesDone: number) => void,
+): Promise<void> {
 	// Errors thrown inside `filter` escape tar's promise, so collect them and
 	// throw once extraction has finished.
 	const problems: string[] = [];
-	await tarExtract({
-		file,
+	const unpack = tarExtract({
 		cwd: dest,
 		strict: true,
 		filter: (entryPath, entry) => {
@@ -120,5 +152,24 @@ async function extractTarGz(file: string, dest: string): Promise<void> {
 			}
 		},
 	});
+	// Feed tar from our own read stream (as tar does with `file`, which has no
+	// progress hook) so the bytes read can be counted. Gzip is detected by tar.
+	const input = createReadStream(file, { highWaterMark: 1024 * 1024 });
+	try {
+		await new Promise<void>((resolve, reject) => {
+			unpack.on("error", reject);
+			unpack.on("close", () => resolve());
+			input.on("error", reject);
+			let bytesRead = 0;
+			input.on("data", (chunk) => {
+				bytesRead += chunk.length;
+				report(bytesRead);
+			});
+			input.pipe(unpack);
+		});
+	} finally {
+		// Always release the file handle, which would block moving the archive on Windows.
+		input.destroy();
+	}
 	if (problems.length > 0) throw new ValidationError(problems);
 }

@@ -3,8 +3,9 @@ import path from "node:path";
 import { parseArchiveName } from "../archive/formats.js";
 import { errorMessage } from "../errors.js";
 import { ensureDropDirs } from "../paths.js";
+import { formatDuration } from "../progress.js";
 import { acquireDropLock } from "./lock.js";
-import { moveArchive } from "./move.js";
+import { dropRelative, moveArchive } from "./move.js";
 import {
 	type ArchiveOutcome,
 	type JobContext,
@@ -53,11 +54,16 @@ export async function runOnce(ctx: JobContext): Promise<RunSummary> {
 }
 
 async function processInbox(ctx: JobContext): Promise<RunSummary> {
-	const { paths, logger } = ctx;
+	const { paths, logger, config } = ctx;
 	await recoverInterrupted(ctx);
 	await clearWorkDir(ctx);
 
-	const scan = await scanInbox(paths.inbox, ctx.config.stabilityWaitMs);
+	const waitMs = ctx.config.stabilityWaitMs;
+	const scan = await scanInbox(paths.inbox, waitMs, (count) => {
+		logger.info(
+			`Found ${count} archive(s) in inbox/; waiting ${formatDuration(waitMs)} to check they are fully copied`,
+		);
+	});
 	const summary: RunSummary = {
 		ran: true,
 		results: [],
@@ -70,6 +76,9 @@ async function processInbox(ctx: JobContext): Promise<RunSummary> {
 		logger.info("No archives ready in inbox");
 		return summary;
 	}
+	logger.info(
+		`Ready to process: ${scan.ready.map((f) => path.basename(f)).join(", ")}`,
+	);
 
 	// Check the default platforms before claiming anything, so an expired
 	// sign-in doesn't extract every archive just to put it back.
@@ -98,6 +107,9 @@ async function processInbox(ctx: JobContext): Promise<RunSummary> {
 			// Claiming by rename fails if another program still has the file open,
 			// which is the case on Windows while it is being copied.
 			await rename(inboxPath, claimed);
+			logger.info(
+				`Moved ${dropRelative(config.dropDir, inboxPath)} → ${dropRelative(config.dropDir, claimed)}`,
+			);
 		} catch (error) {
 			logger.warn(
 				`Skipping ${name}: could not claim it (${errorMessage(error)})`,
@@ -140,19 +152,25 @@ async function recoverInterrupted(ctx: JobContext): Promise<void> {
 		log.status =
 			log.attemptsInRound >= config.maxAttempts ? "failed" : "retrying";
 		await writeLog(archivePath, log);
-		await moveArchive(
+		const dest = await moveArchive(
 			archivePath,
 			log.status === "failed" ? paths.failed : paths.inbox,
 		);
-		logger.warn(`Recovered interrupted ${name} → ${log.status}`);
+		logger.warn(
+			`Recovered interrupted ${name}: moved ${dropRelative(config.dropDir, archivePath)} → ${dropRelative(config.dropDir, dest)} (${log.status})`,
+		);
 	}
 }
 
 async function clearWorkDir(ctx: JobContext): Promise<void> {
-	for (const entry of await readdir(ctx.paths.work)) {
+	const entries = await readdir(ctx.paths.work);
+	for (const entry of entries) {
 		await rm(path.join(ctx.paths.work, entry), {
 			recursive: true,
 			force: true,
 		});
+	}
+	if (entries.length > 0) {
+		ctx.logger.info(`Removed ${entries.length} leftover item(s) from work/`);
 	}
 }

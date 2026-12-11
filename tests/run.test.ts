@@ -11,6 +11,7 @@ import {
 	makeContext,
 	makeTarGz,
 	makeZip,
+	recordingLogger,
 	tempDir,
 	VIDEO,
 	writeFiles,
@@ -87,6 +88,32 @@ describe("runOnce", () => {
 		expect(log.uploaded.fake?.id).toBe("fake-1");
 		expect(log.attempts).toHaveLength(1);
 		expect(log.attempts[0]?.outcome).toBe("success");
+	});
+
+	it("logs extraction, contents and every move between folders", async () => {
+		const ctx = await makeContext([fakePlatform("fake")]);
+		const logger = recordingLogger();
+		await drop(ctx, "clip.zip", {
+			"video.mp4": VIDEO,
+			"metadata.yaml": "title: T",
+			"en.srt": "1",
+		});
+
+		await runOnce({ ...ctx, logger });
+
+		const lines = logger.lines.map((l) => l.replace(/[0-9a-f-]{36}/, "<id>"));
+		expect(lines).toEqual(
+			expect.arrayContaining([
+				"Ready to process: clip.zip",
+				"Moved inbox/clip.zip → processing/clip.zip",
+				"Extracting clip.zip into work/<id>/",
+				expect.stringMatching(/^Extracting clip\.zip: .* \(100%\)$/),
+				expect.stringMatching(/^Extracted clip\.zip in \d+s$/),
+				`Found video.mp4 (${VIDEO.length} B) with metadata.yaml, en.srt`,
+				"Removed extracted files in work/<id>/",
+				"Moved processing/clip.zip → done/clip.zip (done)",
+			]),
+		);
 	});
 
 	it("falls back to the archive name for the title and handles tar.gz", async () => {

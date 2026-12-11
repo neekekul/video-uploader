@@ -8,7 +8,7 @@ import { afterEach } from "vitest";
 import yazl from "yazl";
 import type { Config } from "../src/config.js";
 import type { JobContext } from "../src/job/process-archive.js";
-import { silentLogger } from "../src/logger.js";
+import { type Logger, silentLogger } from "../src/logger.js";
 import { dropPaths } from "../src/paths.js";
 import type {
 	Platform,
@@ -59,6 +59,17 @@ export async function makeTarGz(file: string, files: Files): Promise<string> {
 }
 
 export const VIDEO = "fake mp4 bytes";
+
+/** A logger that keeps every line (all levels) in `lines`. */
+export function recordingLogger(): Logger & { lines: string[] } {
+	const lines: string[] = [];
+	return {
+		lines,
+		info: (m) => lines.push(m),
+		warn: (m) => lines.push(m),
+		error: (m) => lines.push(m),
+	};
+}
 
 export interface FakePlatform extends Platform {
 	calls: UploadJob[];

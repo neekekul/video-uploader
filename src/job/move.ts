@@ -36,6 +36,11 @@ export async function uniqueDestination(
 	}
 }
 
+/** A path relative to the drop folder with forward slashes, for log lines. */
+export function dropRelative(dropDir: string, file: string): string {
+	return path.relative(dropDir, file).replaceAll("\\", "/");
+}
+
 /** Moves an archive and its result log (if any) into `destDir`. Returns the new archive path. */
 export async function moveArchive(
 	archivePath: string,

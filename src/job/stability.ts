@@ -32,6 +32,8 @@ export interface InboxScan {
 export async function scanInbox(
 	inbox: string,
 	waitMs: number,
+	/** Called with the number of archives found, just before the wait. */
+	onWait?: (count: number) => void,
 ): Promise<InboxScan> {
 	const names = (await readdir(inbox)).filter(
 		(name) => parseArchiveName(name) !== null,
@@ -40,7 +42,10 @@ export async function scanInbox(
 		await Promise.all(names.map((n) => snapshot(path.join(inbox, n))))
 	).filter((s): s is Snapshot => s !== null);
 	if (before.length === 0) return { ready: [], changing: [] };
-	if (waitMs > 0) await sleep(waitMs);
+	if (waitMs > 0) {
+		onWait?.(before.length);
+		await sleep(waitMs);
+	}
 
 	const ready: Snapshot[] = [];
 	const changing: string[] = [];

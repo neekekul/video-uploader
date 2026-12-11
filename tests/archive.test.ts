@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { c as tarCreate } from "tar";
 import { describe, expect, it } from "vitest";
@@ -46,6 +46,28 @@ describe("safeJoin", () => {
 });
 
 describe("extractArchive", () => {
+	it.each(["zip", "tar.gz"] as const)(
+		"reports %s progress up to the archive's size",
+		async (format) => {
+			const dir = await tempDir();
+			const file = path.join(dir, `a.${format}`);
+			const files = { "video.mp4": "x".repeat(200_000), "en.srt": "1" };
+			await (format === "zip" ? makeZip : makeTarGz)(file, files);
+			const total = (await stat(file)).size;
+
+			const events: [number, number][] = [];
+			await extractArchive(file, format, path.join(dir, "out"), (d, t) =>
+				events.push([d, t]),
+			);
+
+			expect(events.length).toBeGreaterThan(1);
+			expect(events.every(([, t]) => t === total)).toBe(true);
+			const done = events.map(([d]) => d);
+			expect(done).toEqual([...done].sort((a, b) => a - b));
+			expect(done.at(-1)).toBe(total);
+		},
+	);
+
 	it("extracts a zip", async () => {
 		const dir = await tempDir();
 		const zip = await makeZip(path.join(dir, "a.zip"), {

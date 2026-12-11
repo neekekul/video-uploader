@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { extractArchive } from "../archive/extract.js";
 import { parseArchiveName } from "../archive/formats.js";
-import { inspectArchive } from "../archive/inspect.js";
+import { type ArchiveContents, inspectArchive } from "../archive/inspect.js";
 import type { Config } from "../config.js";
 import { buildDescription } from "../description.js";
 import { errorMessage, ValidationError } from "../errors.js";
@@ -11,8 +11,13 @@ import type { Logger } from "../logger.js";
 import { loadMetadata } from "../metadata/load.js";
 import type { DropPaths } from "../paths.js";
 import type { Platform, UploadJob } from "../platforms/types.js";
+import {
+	createProgressLogger,
+	formatBytes,
+	formatDuration,
+} from "../progress.js";
 import type { LockOptions } from "./lock.js";
-import { moveArchive } from "./move.js";
+import { dropRelative, moveArchive } from "./move.js";
 import {
 	createReadinessCheck,
 	PlatformNotReadyError,
@@ -73,11 +78,31 @@ export async function processArchive(
 	);
 
 	const workDir = path.join(paths.work, randomUUID());
+	const rel = (file: string) => dropRelative(config.dropDir, file);
 	let failure: unknown;
 	try {
-		await extractArchive(archivePath, parsed.format, workDir);
+		logger.info(`Extracting ${fileName} into ${rel(workDir)}/`);
+		const extractStart = Date.now();
+		let logExtract: ((bytesDone: number) => void) | undefined;
+		await extractArchive(archivePath, parsed.format, workDir, (done, total) => {
+			logExtract ??= createProgressLogger({
+				label: `Extracting ${fileName}`,
+				totalBytes: total,
+				logger,
+				stepPercent: 10,
+			});
+			logExtract(done);
+		});
+		logger.info(
+			`Extracted ${fileName} in ${formatDuration(Date.now() - extractStart)}`,
+		);
+
 		const contents = await inspectArchive(workDir);
 		attempt.warnings.push(...contents.warnings);
+		logger.info(await describeContents(contents));
+		for (const warning of contents.warnings) {
+			logger.warn(`${fileName}: ${warning}`);
+		}
 
 		const metadata = await loadMetadata(contents.metadataFile);
 		const job: UploadJob = {
@@ -119,7 +144,8 @@ export async function processArchive(
 	} catch (error) {
 		failure = error;
 	} finally {
-		await rm(workDir, { recursive: true, force: true }).catch(
+		await rm(workDir, { recursive: true, force: true }).then(
+			() => logger.info(`Removed extracted files in ${rel(workDir)}/`),
 			(error: unknown) => {
 				logger.warn(`Could not remove ${workDir}: ${errorMessage(error)}`);
 			},
@@ -154,10 +180,26 @@ export async function processArchive(
 	log.status = outcome;
 	await writeLog(archivePath, log);
 	const dest = await moveArchive(archivePath, destDir);
-	logger.info(
-		`${fileName} → ${outcome} (${path.relative(config.dropDir, dest)})`,
-	);
+	logger.info(`Moved ${rel(archivePath)} → ${rel(dest)} (${outcome})`);
 	return outcome;
+}
+
+/** One line listing what the archive contains, e.g. for the logs. */
+async function describeContents(contents: ArchiveContents): Promise<string> {
+	// Only for the log line, so a failed stat must not fail the archive.
+	const bytes = await stat(contents.video).then(
+		(s) => s.size,
+		() => undefined,
+	);
+	const size = bytes === undefined ? "size unknown" : formatBytes(bytes);
+	const extras = [
+		contents.metadataFile && path.basename(contents.metadataFile),
+		contents.descriptionFile && "description.txt",
+		contents.thumbnail && path.basename(contents.thumbnail),
+		...contents.captions.map((c) => path.basename(c.path)),
+	].filter(Boolean);
+	const found = `Found ${path.basename(contents.video)} (${size})`;
+	return extras.length > 0 ? `${found} with ${extras.join(", ")}` : found;
 }
 
 function resolvePlatforms(
@@ -185,10 +227,9 @@ async function uploadToPlatforms(
 	for (const platform of targets) {
 		const previous = log.uploaded[platform.name];
 		if (previous) {
-			attempt.platforms[platform.name] = {
-				status: "skipped",
-				reason: `already uploaded in attempt ${previous.attempt} (id ${previous.id})`,
-			};
+			const reason = `already uploaded in attempt ${previous.attempt} (id ${previous.id})`;
+			attempt.platforms[platform.name] = { status: "skipped", reason };
+			logger.info(`Skipping ${platform.name}: ${reason}`);
 			continue;
 		}
 		try {

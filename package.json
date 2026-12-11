@@ -17,7 +17,8 @@
 		"test:watch": "vitest",
 		"docker:up": "docker compose up -d --build",
 		"docker:logs": "docker compose logs -f",
-		"docker:down": "docker compose down"
+		"docker:down": "docker compose down",
+		"docker:update": "npm run docker:down && npm run docker:up"
 	},
 	"repository": {
 		"type": "git",
