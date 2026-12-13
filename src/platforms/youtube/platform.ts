@@ -1,6 +1,10 @@
 import path from "node:path";
 import type { Logger } from "../../logger.js";
-import { createProgressLogger } from "../../progress.js";
+import {
+	createProgressLogger,
+	formatBytes,
+	formatDuration,
+} from "../../progress.js";
 import type { Platform, UploadJob } from "../types.js";
 import { createYoutubeApi, type YoutubeApi } from "./api.js";
 import {
@@ -60,13 +64,24 @@ async function uploadToYoutube(
 	let video: Awaited<ReturnType<YoutubeApi["insertVideo"]>>;
 	let logProgress: ((bytesSent: number) => void) | undefined;
 	try {
-		video = await api.insertVideo(params, job.video, (sent, total) => {
-			logProgress ??= createProgressLogger({
-				label: "[youtube] Upload progress",
-				totalBytes: total,
-				logger,
-			});
-			logProgress(sent);
+		video = await api.insertVideo(params, job.video, {
+			onProgress: (sent, total) => {
+				logProgress ??= createProgressLogger({
+					label: "[youtube] Upload progress",
+					totalBytes: total,
+					logger,
+				});
+				logProgress(sent);
+			},
+			onRetry: (r) =>
+				logger.warn(
+					`[youtube] Upload interrupted at ${formatBytes(r.bytesSent)} of ${formatBytes(r.totalBytes)} (${r.reason}); ` +
+						`resuming in ${formatDuration(r.delayMs)} (retry ${r.retry} of ${r.maxRetries})`,
+				),
+			onResume: (sent, total) =>
+				logger.info(
+					`[youtube] Resuming upload from ${formatBytes(sent)} of ${formatBytes(total)}`,
+				),
 		});
 	} catch (error) {
 		throw new Error(describeYoutubeError(error));

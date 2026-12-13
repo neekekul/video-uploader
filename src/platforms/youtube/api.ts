@@ -1,7 +1,13 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
 import { youtube, type youtube_v3 } from "@googleapis/youtube";
 import type { OAuth2Client } from "google-auth-library";
+import { errorMessage } from "../../errors.js";
+import {
+	NetworkError,
+	type ResumableUploadOptions,
+	resumableUpload,
+	type UploadTransport,
+} from "./resumable.js";
 
 /**
  * The few YouTube Data API calls the uploader makes. Kept narrow so the
@@ -11,40 +17,60 @@ import type { OAuth2Client } from "google-auth-library";
  * setThumbnail 50, insertCaption 400, addToPlaylist 50.
  */
 export interface YoutubeApi {
-	/** `onProgress` gets the bytes sent so far and the file's total size. */
+	/** Uploads in resumable chunks; see `resumableUpload`. */
 	insertVideo(
 		params: Omit<youtube_v3.Params$Resource$Videos$Insert, "media">,
 		videoFile: string,
-		onProgress?: (bytesSent: number, totalBytes: number) => void,
+		events?: UploadEvents,
 	): Promise<youtube_v3.Schema$Video>;
 	setThumbnail(videoId: string, file: string, mimeType: string): Promise<void>;
 	insertCaption(videoId: string, language: string, file: string): Promise<void>;
 	addToPlaylist(playlistId: string, videoId: string): Promise<void>;
 }
 
+export type UploadEvents = Pick<
+	ResumableUploadOptions,
+	"onProgress" | "onRetry" | "onResume"
+>;
+
+/** The real transport: authorized requests that refresh the access token as needed. */
+export function createUploadTransport(auth: OAuth2Client): UploadTransport {
+	return async (request) => {
+		try {
+			const res = await auth.request({
+				url: request.url,
+				method: request.method,
+				headers: request.headers,
+				...(request.data === undefined ? {} : { data: request.data }),
+				timeout: request.timeoutMs,
+				responseType: "json",
+				// resumableUpload does its own retrying, from where YouTube left off.
+				retry: false,
+				validateStatus: (status) =>
+					(status >= 200 && status < 300) || status === 308,
+			});
+			return { status: res.status, headers: res.headers, data: res.data };
+		} catch (error) {
+			if ((error as { response?: unknown })?.response) throw error;
+			throw new NetworkError(errorMessage(error), { cause: error });
+		}
+	};
+}
+
 export function createYoutubeApi(auth: OAuth2Client): YoutubeApi {
 	const client = youtube({ version: "v3", auth });
 	return {
-		async insertVideo(params, videoFile, onProgress) {
-			const totalBytes = onProgress ? (await stat(videoFile)).size : 0;
-			const res = await client.videos.insert(
-				{
-					...params,
-					media: { mimeType: "video/mp4", body: createReadStream(videoFile) },
-				},
-				onProgress
-					? {
-							// bytesRead counts bytes read from the file into the request,
-							// which the network send holds back to within a small buffer.
-							onUploadProgress: (event: { bytesRead?: unknown }) => {
-								if (typeof event.bytesRead === "number") {
-									onProgress(event.bytesRead, totalBytes);
-								}
-							},
-						}
-					: {},
-			);
-			return res.data;
+		async insertVideo(params, videoFile, events = {}) {
+			const { requestBody, ...query } = params;
+			const video = await resumableUpload({
+				transport: createUploadTransport(auth),
+				file: videoFile,
+				mimeType: "video/mp4",
+				query,
+				resource: requestBody ?? {},
+				...events,
+			});
+			return video as youtube_v3.Schema$Video;
 		},
 		async setThumbnail(videoId, file, mimeType) {
 			await client.thumbnails.set({

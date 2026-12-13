@@ -241,9 +241,9 @@ describe("youtube platform upload", () => {
 
 	it("logs upload progress reported by the API", async () => {
 		const api = fakeApi({
-			insertVideo: async (_params, _file, onProgress) => {
-				onProgress?.(50, 100);
-				onProgress?.(100, 100);
+			insertVideo: async (_params, _file, events) => {
+				events?.onProgress?.(50, 100);
+				events?.onProgress?.(100, 100);
 				return { id: "abc123" };
 			},
 		});
@@ -255,6 +255,35 @@ describe("youtube platform upload", () => {
 			expect.stringContaining("(50%)"),
 			expect.stringContaining("(100%)"),
 		]);
+	});
+
+	it("logs interrupted and resumed uploads", async () => {
+		const api = fakeApi({
+			insertVideo: async (_params, _file, events) => {
+				events?.onRetry?.({
+					bytesSent: 4 * 1024 ** 3,
+					totalBytes: 19 * 1024 ** 3,
+					reason: "socket hang up",
+					delayMs: 8000,
+					retry: 4,
+					maxRetries: 10,
+				});
+				events?.onResume?.(4.5 * 1024 ** 3, 19 * 1024 ** 3);
+				return { id: "abc123" };
+			},
+		});
+		const lines: string[] = [];
+		const logger = {
+			...silentLogger,
+			info: (m: string) => lines.push(m),
+			warn: (m: string) => lines.push(m),
+		};
+		await createYoutubePlatform(async () => api).upload(job(), logger);
+
+		expect(lines).toContain(
+			"[youtube] Upload interrupted at 4.0 GB of 19.0 GB (socket hang up); resuming in 8s (retry 4 of 10)",
+		);
+		expect(lines).toContain("[youtube] Resuming upload from 4.5 GB of 19.0 GB");
 	});
 
 	it("turns failures after the video exists into warnings instead of errors", async () => {
